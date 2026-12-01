@@ -581,4 +581,61 @@ mod tests {
         assert!(!may_open("https://notroblox.com/"));
         assert!(!may_open("http://www.roblox.com/"));
     }
+
+    #[test]
+    fn normalize_browse_url_accepts_allowed_https_and_bare_urls() {
+        assert_eq!(
+            normalize_browse_url("https://www.roblox.com/home"),
+            Some("https://www.roblox.com/home".into())
+        );
+        assert_eq!(
+            normalize_browse_url("https://www.roblox.com/my/account#!/privacy"),
+            Some("https://www.roblox.com/my/account#!/privacy".into())
+        );
+        assert_eq!(
+            normalize_browse_url("www.roblox.com/my/account#!/privacy"),
+            Some("https://www.roblox.com/my/account#!/privacy".into())
+        );
+        assert_eq!(
+            normalize_browse_url("roblox.com/home"),
+            Some("https://roblox.com/home".into())
+        );
+        assert_eq!(
+            normalize_browse_url("  \t roblox.com/home \n "),
+            Some("https://roblox.com/home".into())
+        );
+        assert_eq!(
+            normalize_browse_url("  https://www.roblox.com/games/123  "),
+            Some("https://www.roblox.com/games/123".into())
+        );
+        assert_eq!(
+            normalize_browse_url("www.roblox.com/login?returnUrl=https://www.roblox.com/home"),
+            Some("https://www.roblox.com/login?returnUrl=https://www.roblox.com/home".into())
+        );
+    }
+
+    #[test]
+    fn normalize_browse_url_rejects_disallowed_schemes_hosts_and_blank() {
+        assert_eq!(normalize_browse_url(""), None);
+        assert_eq!(normalize_browse_url("   \t\n  "), None);
+        assert_eq!(normalize_browse_url("about:blank"), None);
+        assert_eq!(normalize_browse_url("  about:blank  "), None);
+        assert_eq!(normalize_browse_url("http://www.roblox.com/home"), None);
+        assert_eq!(normalize_browse_url("http://roblox.com"), None);
+        assert_eq!(normalize_browse_url("ftp://roblox.com/"), None);
+        assert_eq!(normalize_browse_url("javascript:alert(1)"), None);
+        assert_eq!(normalize_browse_url("file:///etc/passwd"), None);
+        assert_eq!(normalize_browse_url("evil.com"), None);
+        assert_eq!(normalize_browse_url("https://evil.com/home"), None);
+        assert_eq!(normalize_browse_url("roblox.com.evil.com"), None);
+        assert_eq!(
+            normalize_browse_url("https://roblox.com.evil.com/home"),
+            None
+        );
+        assert_eq!(normalize_browse_url("notroblox.com/home"), None);
+        assert_eq!(
+            normalize_browse_url("https://www.roblox.com/home\ninjected"),
+            None
+        );
+    }
 }

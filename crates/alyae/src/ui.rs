@@ -4639,8 +4639,10 @@ esac
         assert!(h.state().building.is_none(), "a build started by itself");
         h.run();
         h.get_by_label("Tool is old");
+        // the build reader thread calls request_repaint() as lines arrive, which can push
+        // Harness::run() past its 4-step limit on a busy runner
         h.get_by_label("Build tool").click();
-        h.run();
+        h.step();
         for _ in 0..250 {
             h.state_mut().poll();
             if h.state().building.as_ref().is_some_and(|b| b.last.is_some()) {
@@ -4648,10 +4650,10 @@ esac
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        h.run();
+        h.run_steps(2);
         h.get_by_label("Building tool: building 45%");
         h.get_by_label("Building…").click();
-        h.run();
+        h.step();
         wait_ended(&mut h);
         assert_eq!(
             h.state().message,
@@ -4660,9 +4662,9 @@ esac
         assert!(h.state().build_warning.is_some(), "the warning went after a cancel");
 
         std::fs::write(t.join("finish"), "").unwrap();
-        h.run();
+        h.run_steps(2);
         h.get_by_label("Build tool").click();
-        h.run();
+        h.step();
         wait_ended(&mut h);
         assert_eq!(h.state().build_warning, None);
         assert_eq!(

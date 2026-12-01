@@ -4507,8 +4507,10 @@ mod tests {
         h.run();
         assert!(h.state().form.is_some(), "the form did not open");
         assert!(!marker.exists(), "ran before it was confirmed");
+        // confirming starts a command whose waiter thread calls request_repaint(), which can
+        // push Harness::run() past its 4-step limit
         h.get_all_by_label("Wipe").last().unwrap().click();
-        h.run();
+        h.step();
         assert!(h.state().form.is_none());
         // up to 5 s: cmd starts slowly on a busy PC
         for _ in 0..250 {
@@ -4948,8 +4950,10 @@ while read -r _; do :; done
             h.state().status.get(&a_hold.id),
             Some(&("stopping".into(), false))
         );
+        // helper reader threads call request_repaint() on output and EOF, which can push
+        // Harness::run() past its 4-step limit
         for _ in 0..100 {
-            h.run();
+            h.step();
             if !h.state().running.contains_key(&a.id) && !h.state().running.contains_key(&a_hold.id)
             {
                 break;
@@ -5191,8 +5195,10 @@ echo '{"status":"closing"}'
         h.state_mut().run_action("mark", ids);
         assert!(h.state().queue_current.is_some());
         assert_eq!(h.state().queue.len(), 2, "more than one started at once");
+        // command waiter threads call request_repaint() on exit, which can push
+        // Harness::run() past its 4-step limit
         for _ in 0..300 {
-            h.run();
+            h.step();
             if h.state().queue.is_empty() && h.state().queue_ended {
                 break;
             }

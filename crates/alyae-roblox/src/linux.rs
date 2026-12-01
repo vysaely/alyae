@@ -461,6 +461,39 @@ fn set_affinity(cpus: &[usize]) {
     }
 }
 
+/// Launch command for a game: with `systemd-run`, alts run in a low-weight scope (pinned to
+/// `affinity` when set) and mains run in a high-weight scope in the same user manager slice so
+/// the alts' weights yield CPU and I/O to them instead of competing from a separate session
+/// cgroup. Neither sets `MemoryHigh`: a per-client cap forced hot memory into swap and caused
+/// disconnect kicks (error 277). No role, or no `systemd-run`, runs `program` directly.
+fn launch_command(
+    role: Role,
+    has_systemd_run: bool,
+    affinity: Option<&[usize]>,
+    program: &Path,
+) -> Command {
+    let (cpu, io) = match (role, has_systemd_run) {
+        (Role::Main, true) => ("-pCPUWeight=1000", "-pIOWeight=1000"),
+        (Role::Alt, true) => ("-pCPUWeight=1", "-pIOWeight=1"),
+        (Role::AsIs, _) | (_, false) => return Command::new(program),
+    };
+    let mut c = Command::new("systemd-run");
+    c.args(["--user", "--scope", "--quiet", cpu, io]);
+    if role == Role::Alt
+        && let Some(cpus) = affinity
+    {
+        c.arg(format!(
+            "-pAllowedCPUs={}",
+            cpus.iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+    }
+    c.arg("--").arg(program);
+    c
+}
+
 /// The file in a profile a running game reads its frame-rate limit from (MOCKTAIL_FPS_FILE).
 const FPS_FILE: &str = "fps";
 
@@ -1127,32 +1160,7 @@ pub fn play(req: &Request) {
 
     let alt = role == Role::Alt;
     let affinity = affinity(alt);
-    let mut cmd = if alt && on_path("systemd-run") {
-        // alts in a low-weight scope: the desktop and the main come first.
-        // No memory cap: a per-client MemoryHigh forced hot memory into swap,
-        // clients stalled and got kicked (error 277); the kernel picks cold memory better.
-        let mut c = Command::new("systemd-run");
-        c.args([
-            "--user",
-            "--scope",
-            "--quiet",
-            "-pCPUWeight=1",
-            "-pIOWeight=1",
-        ]);
-        if let Some(alt) = &affinity {
-            c.arg(format!(
-                "-pAllowedCPUs={}",
-                alt.iter()
-                    .map(usize::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ));
-        }
-        c.arg("--").arg(&program);
-        c
-    } else {
-        Command::new(&program)
-    };
+    let mut cmd = launch_command(role, on_path("systemd-run"), affinity.as_deref(), &program);
     cmd.args(&args);
     for key in std::env::vars()
         .map(|(k, _)| k)

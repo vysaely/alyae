@@ -142,6 +142,25 @@ fn may_open(url: &str) -> bool {
     .any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
+/// Normalizes text from the browser address bar to an allowed `https://` URL, or rejects it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn normalize_browse_url(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed == "about:blank" || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let has_scheme = trimmed
+        .split(['/', '?', '#'])
+        .next()
+        .is_some_and(|head| head.ends_with(':') && trimmed[head.len()..].starts_with("//"));
+    let url = if has_scheme {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    may_open(&url).then_some(url)
+}
+
 /// The `.ROBLOSECURITY` cookie the web view holds now.
 fn session_cookie(webview: &wry::WebView) -> Option<String> {
     webview
@@ -231,6 +250,137 @@ fn session_cookie_for(value: String) -> wry::cookie::Cookie<'static> {
         .build()
 }
 
+/// Navigation bar packed above the signed-in browser view on Linux.
+#[cfg(target_os = "linux")]
+struct Toolbar {
+    back: gtk::Button,
+    forward: gtk::Button,
+    reload: gtk::Button,
+    home: gtk::Button,
+    entry: gtk::Entry,
+    inspect: gtk::Button,
+}
+
+#[cfg(target_os = "linux")]
+impl Toolbar {
+    /// Packs the bar at the top of `window`'s default vbox; call before `build_gtk` so the web
+    /// view fills the space below it.
+    fn pack(window: &tao::window::Window) -> Self {
+        use gtk::prelude::*;
+        use tao::platform::unix::WindowExtUnix;
+
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        bar.set_border_width(4);
+
+        let back = gtk::Button::with_label("Back");
+        let forward = gtk::Button::with_label("Forward");
+        let reload = gtk::Button::with_label("Reload");
+        let home = gtk::Button::with_label("Home");
+        let entry = gtk::Entry::new();
+        let inspect = gtk::Button::with_label("Inspect");
+
+        bar.pack_start(&back, false, false, 0);
+        bar.pack_start(&forward, false, false, 0);
+        bar.pack_start(&reload, false, false, 0);
+        bar.pack_start(&home, false, false, 0);
+        bar.pack_start(&entry, true, true, 0);
+        bar.pack_start(&inspect, false, false, 0);
+
+        let vbox = window.default_vbox().expect("a GTK box");
+        vbox.pack_start(&bar, false, false, 0);
+        bar.show_all();
+
+        Self {
+            back,
+            forward,
+            reload,
+            home,
+            entry,
+            inspect,
+        }
+    }
+
+    fn wire(self, webview: &std::rc::Rc<wry::WebView>, initial_url: &str) {
+        use gtk::prelude::*;
+        use std::rc::Rc;
+
+        self.entry.set_text(initial_url);
+
+        let wv = Rc::downgrade(webview);
+        self.back.connect_clicked(move |_| {
+            if let Some(wv) = wv.upgrade() {
+                let _ = wv.evaluate_script("history.back()");
+            }
+        });
+
+        let wv = Rc::downgrade(webview);
+        self.forward.connect_clicked(move |_| {
+            if let Some(wv) = wv.upgrade() {
+                let _ = wv.evaluate_script("history.forward()");
+            }
+        });
+
+        let wv = Rc::downgrade(webview);
+        self.reload.connect_clicked(move |_| {
+            if let Some(wv) = wv.upgrade() {
+                let _ = wv.evaluate_script("location.reload()");
+            }
+        });
+
+        let home_url = initial_url.to_string();
+        let wv = Rc::downgrade(webview);
+        self.home.connect_clicked(move |_| {
+            if let Some(wv) = wv.upgrade() {
+                let _ = wv.load_url(&home_url);
+            }
+        });
+
+        let wv = Rc::downgrade(webview);
+        self.inspect.connect_clicked(move |_| {
+            if let Some(wv) = wv.upgrade() {
+                wv.open_devtools();
+            }
+        });
+
+        let wv = Rc::downgrade(webview);
+        self.entry.connect_activate(move |entry| {
+            let Some(wv) = wv.upgrade() else {
+                return;
+            };
+            if let Some(url) = normalize_browse_url(entry.text().as_str()) {
+                entry.set_text(&url);
+                let _ = wv.load_url(&url);
+                let _ = wv.focus();
+            } else if let Ok(current) = wv.url() {
+                entry.set_text(if current == "about:blank" {
+                    ""
+                } else {
+                    &current
+                });
+            }
+        });
+
+        // Poll the current URI on a light timer so SPA/hash navigation updates the bar without
+        // overwriting text while the entry has focus.
+        let wv = Rc::downgrade(webview);
+        let entry = self.entry;
+        gtk::glib::timeout_add_local(Duration::from_millis(250), move || {
+            let Some(wv) = wv.upgrade() else {
+                return gtk::glib::ControlFlow::Break;
+            };
+            if !entry.has_focus()
+                && let Ok(url) = wv.url()
+                && !url.is_empty()
+                && url != "about:blank"
+                && entry.text().as_str() != url
+            {
+                entry.set_text(&url);
+            }
+            gtk::glib::ControlFlow::Continue
+        });
+    }
+}
+
 /// Roblox's site signed in as the account, from its saved cookie.
 fn browse(username: &str, cookie: String, ua: &str) {
     let event_loop = EventLoopBuilder::new().build();
@@ -239,9 +389,12 @@ fn browse(username: &str, cookie: String, ua: &str) {
         .with_inner_size(tao::dpi::LogicalSize::new(1200.0, 800.0))
         .build(&event_loop)
         .expect("a window");
+    #[cfg(target_os = "linux")]
+    let toolbar = Toolbar::pack(&window);
     let mut profile = Profile::new();
     let webview = web_view(&window, &mut profile, ua, |b| {
         b.with_url("about:blank")
+            .with_devtools(true)
             .with_navigation_handler(|url| may_open(&url))
     });
     let c = session_cookie_for(cookie.clone());
@@ -252,7 +405,14 @@ fn browse(username: &str, cookie: String, ua: &str) {
         );
         return;
     }
-    let _ = webview.load_url(&format!("{ORIGIN}/home"));
+    let home = format!("{ORIGIN}/home");
+    #[cfg(target_os = "linux")]
+    let webview = {
+        let webview = std::rc::Rc::new(webview);
+        toolbar.wire(&webview, &home);
+        webview
+    };
+    let _ = webview.load_url(&home);
     println!("{}", json!({ "status": "signed in on roblox.com" }));
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;

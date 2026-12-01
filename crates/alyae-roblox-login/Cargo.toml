@@ -8,4 +8,7 @@ license.workspace = true
 serde_json.workspace = true
 alyae-otp = { path = "../alyae-otp" }
 tao = "0.37"
-wry = "0.57"
+wry = { version = "0.57", features = ["devtools"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"

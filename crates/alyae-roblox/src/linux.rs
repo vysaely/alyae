@@ -461,6 +461,39 @@ fn set_affinity(cpus: &[usize]) {
     }
 }
 
+/// Launch command for a game: with `systemd-run`, alts run in a low-weight scope (pinned to
+/// `affinity` when set) and mains run in a high-weight scope in the same user manager slice so
+/// the alts' weights yield CPU and I/O to them instead of competing from a separate session
+/// cgroup. Neither sets `MemoryHigh`: a per-client cap forced hot memory into swap and caused
+/// disconnect kicks (error 277). No role, or no `systemd-run`, runs `program` directly.
+fn launch_command(
+    role: Role,
+    has_systemd_run: bool,
+    affinity: Option<&[usize]>,
+    program: &Path,
+) -> Command {
+    let (cpu, io) = match (role, has_systemd_run) {
+        (Role::Main, true) => ("-pCPUWeight=1000", "-pIOWeight=1000"),
+        (Role::Alt, true) => ("-pCPUWeight=1", "-pIOWeight=1"),
+        (Role::AsIs, _) | (_, false) => return Command::new(program),
+    };
+    let mut c = Command::new("systemd-run");
+    c.args(["--user", "--scope", "--quiet", cpu, io]);
+    if role == Role::Alt
+        && let Some(cpus) = affinity
+    {
+        c.arg(format!(
+            "-pAllowedCPUs={}",
+            cpus.iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+    }
+    c.arg("--").arg(program);
+    c
+}
+
 /// The file in a profile a running game reads its frame-rate limit from (MOCKTAIL_FPS_FILE).
 const FPS_FILE: &str = "fps";
 
@@ -1127,32 +1160,7 @@ pub fn play(req: &Request) {
 
     let alt = role == Role::Alt;
     let affinity = affinity(alt);
-    let mut cmd = if alt && on_path("systemd-run") {
-        // alts in a low-weight scope: the desktop and the main come first.
-        // No memory cap: a per-client MemoryHigh forced hot memory into swap,
-        // clients stalled and got kicked (error 277); the kernel picks cold memory better.
-        let mut c = Command::new("systemd-run");
-        c.args([
-            "--user",
-            "--scope",
-            "--quiet",
-            "-pCPUWeight=1",
-            "-pIOWeight=1",
-        ]);
-        if let Some(alt) = &affinity {
-            c.arg(format!(
-                "-pAllowedCPUs={}",
-                alt.iter()
-                    .map(usize::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ));
-        }
-        c.arg("--").arg(&program);
-        c
-    } else {
-        Command::new(&program)
-    };
+    let mut cmd = launch_command(role, on_path("systemd-run"), affinity.as_deref(), &program);
     cmd.args(&args);
     for key in std::env::vars()
         .map(|(k, _)| k)
@@ -1639,6 +1647,85 @@ mod tests {
         if let Some(cpus) = affinity(true) {
             let n = std::thread::available_parallelism().unwrap().get();
             assert!(!cpus.is_empty() && cpus.len() < n);
+        }
+    }
+
+    #[test]
+    fn launch_command_main_uses_high_weight_scope() {
+        let prog = Path::new("/lib/mocktail_I");
+        for affinity in [None, Some(&[8, 9][..])] {
+            let cmd = launch_command(Role::Main, true, affinity, prog);
+            let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+            assert_eq!(cmd.get_program(), "systemd-run");
+            assert_eq!(
+                args,
+                [
+                    "--user",
+                    "--scope",
+                    "--quiet",
+                    "-pCPUWeight=1000",
+                    "-pIOWeight=1000",
+                    "--",
+                    "/lib/mocktail_I",
+                ]
+            );
+            assert!(!args.iter().any(|a| a.contains("AllowedCPUs")));
+            assert!(!args.iter().any(|a| a.contains("MemoryHigh")));
+        }
+    }
+
+    #[test]
+    fn launch_command_alt_uses_low_weight_scope_and_optional_affinity() {
+        let prog = Path::new("/lib/mocktail_II");
+        let pinned = launch_command(Role::Alt, true, Some(&[8, 9, 10, 11]), prog);
+        let pinned_args: Vec<&str> = pinned.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(pinned.get_program(), "systemd-run");
+        assert_eq!(
+            pinned_args,
+            [
+                "--user",
+                "--scope",
+                "--quiet",
+                "-pCPUWeight=1",
+                "-pIOWeight=1",
+                "-pAllowedCPUs=8,9,10,11",
+                "--",
+                "/lib/mocktail_II",
+            ]
+        );
+        assert!(!pinned_args.iter().any(|a| a.contains("MemoryHigh")));
+
+        let unpinned = launch_command(Role::Alt, true, None, prog);
+        let unpinned_args: Vec<&str> = unpinned.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(unpinned.get_program(), "systemd-run");
+        assert_eq!(
+            unpinned_args,
+            [
+                "--user",
+                "--scope",
+                "--quiet",
+                "-pCPUWeight=1",
+                "-pIOWeight=1",
+                "--",
+                "/lib/mocktail_II",
+            ]
+        );
+        assert!(!unpinned_args.iter().any(|a| a.contains("AllowedCPUs")));
+        assert!(!unpinned_args.iter().any(|a| a.contains("MemoryHigh")));
+    }
+
+    #[test]
+    fn launch_command_without_systemd_run_or_role_runs_directly() {
+        let prog = Path::new("/lib/mocktail_III");
+        for (role, has_systemd_run, affinity) in [
+            (Role::Main, false, None),
+            (Role::Alt, false, Some(&[8, 9][..])),
+            (Role::AsIs, true, None),
+            (Role::AsIs, false, None),
+        ] {
+            let cmd = launch_command(role, has_systemd_run, affinity, prog);
+            assert_eq!(cmd.get_program(), prog);
+            assert_eq!(cmd.get_args().count(), 0);
         }
     }
 

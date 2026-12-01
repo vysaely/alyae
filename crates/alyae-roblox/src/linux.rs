@@ -1651,6 +1651,85 @@ mod tests {
     }
 
     #[test]
+    fn launch_command_main_uses_high_weight_scope() {
+        let prog = Path::new("/lib/mocktail_I");
+        for affinity in [None, Some(&[8, 9][..])] {
+            let cmd = launch_command(Role::Main, true, affinity, prog);
+            let args: Vec<&str> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+            assert_eq!(cmd.get_program(), "systemd-run");
+            assert_eq!(
+                args,
+                [
+                    "--user",
+                    "--scope",
+                    "--quiet",
+                    "-pCPUWeight=1000",
+                    "-pIOWeight=1000",
+                    "--",
+                    "/lib/mocktail_I",
+                ]
+            );
+            assert!(!args.iter().any(|a| a.contains("AllowedCPUs")));
+            assert!(!args.iter().any(|a| a.contains("MemoryHigh")));
+        }
+    }
+
+    #[test]
+    fn launch_command_alt_uses_low_weight_scope_and_optional_affinity() {
+        let prog = Path::new("/lib/mocktail_II");
+        let pinned = launch_command(Role::Alt, true, Some(&[8, 9, 10, 11]), prog);
+        let pinned_args: Vec<&str> = pinned.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(pinned.get_program(), "systemd-run");
+        assert_eq!(
+            pinned_args,
+            [
+                "--user",
+                "--scope",
+                "--quiet",
+                "-pCPUWeight=1",
+                "-pIOWeight=1",
+                "-pAllowedCPUs=8,9,10,11",
+                "--",
+                "/lib/mocktail_II",
+            ]
+        );
+        assert!(!pinned_args.iter().any(|a| a.contains("MemoryHigh")));
+
+        let unpinned = launch_command(Role::Alt, true, None, prog);
+        let unpinned_args: Vec<&str> = unpinned.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(unpinned.get_program(), "systemd-run");
+        assert_eq!(
+            unpinned_args,
+            [
+                "--user",
+                "--scope",
+                "--quiet",
+                "-pCPUWeight=1",
+                "-pIOWeight=1",
+                "--",
+                "/lib/mocktail_II",
+            ]
+        );
+        assert!(!unpinned_args.iter().any(|a| a.contains("AllowedCPUs")));
+        assert!(!unpinned_args.iter().any(|a| a.contains("MemoryHigh")));
+    }
+
+    #[test]
+    fn launch_command_without_systemd_run_or_role_runs_directly() {
+        let prog = Path::new("/lib/mocktail_III");
+        for (role, has_systemd_run, affinity) in [
+            (Role::Main, false, None),
+            (Role::Alt, false, Some(&[8, 9][..])),
+            (Role::AsIs, true, None),
+            (Role::AsIs, false, None),
+        ] {
+            let cmd = launch_command(role, has_systemd_run, affinity, prog);
+            assert_eq!(cmd.get_program(), prog);
+            assert_eq!(cmd.get_args().count(), 0);
+        }
+    }
+
+    #[test]
     fn frame_cap_kept_in_step() {
         let dir = std::env::temp_dir().join(format!("alyae-rbx-{}", std::process::id()));
         engine_settings(&dir, Role::Alt, Some(6));

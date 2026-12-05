@@ -12,13 +12,20 @@ An account manager for Roblox and other games on Linux and Windows, with passwor
 
 ## Build from source (Linux)
 
-Needs Rust and `webkit2gtk-4.1`.
+Needs Rust 1.85 or newer, a C compiler, `pkg-config`, GTK 3 and WebKitGTK 4.1:
+
+- Arch: `sudo pacman -S --needed rust base-devel gtk3 webkit2gtk-4.1`
+- Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev` (Rust from rustup.rs)
+- Fedora: `sudo dnf install gcc pkgconf-pkg-config gtk3-devel webkit2gtk4.1-devel` (Rust from rustup.rs)
 
 ```bash
 git clone https://github.com/vysaely/alyae.git
 cd alyae
 ./install.sh
 ```
+
+Playing Roblox on Linux also needs Mocktail; Alyae's Build Mocktail button builds it and lists the
+packages it needs (`modules/roblox-linux/mocktail/build.sh`).
 
 ## Licence
 

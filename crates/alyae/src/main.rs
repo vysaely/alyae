@@ -1,5 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-//! Alyae: game accounts in one small window. Games come as modules (see PLAN.md).
+//! Alyae: game accounts in one small window. Games come as modules (see module.rs).
 
 mod log;
 mod look;

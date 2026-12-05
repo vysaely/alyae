@@ -1,6 +1,8 @@
 //! Game modules: a folder with `module.toml` naming the fields an account of the game keeps and
 //! the buttons it offers. A button runs a command template, or the module's helper program which
-//! speaks JSON lines (see PLAN.md, "Helper protocol").
+//! speaks JSON lines: Alyae runs `helper <action>` and writes one line to its stdin
+//! (`{id, name, folder, account, inputs, data_dir}`); the helper answers with lines of
+//! `{"set":{...}}`, `{"status":"..."}` or `{"error":"..."}`. A `stop` line on stdin ends the game.
 
 use crate::store::Account;
 use serde::Deserialize;

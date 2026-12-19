@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e2028"/>
+      <stop offset="100%" stop-color="#0d0e13"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#dce4ef"/>
+    </linearGradient>
+  </defs>
+  <!-- Squircle base -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)" stroke="#2e3240" stroke-width="6"/>
+  <!-- Shield vault silhouette -->
+  <path d="M 256 96 L 384 148 L 384 256 C 384 338 326 392 256 420 C 186 392 128 338 128 256 L 128 148 Z" fill="url(#shield)"/>
+  <!-- Inner accent crest -->
+  <path d="M 256 128 L 354 168 L 354 254 C 354 318 308 362 256 386 C 204 362 158 318 158 254 L 158 168 Z" fill="url(#bg)"/>
+  <!-- Keyhole emblem -->
+  <circle cx="256" cy="232" r="34" fill="url(#accent)"/>
+  <path d="M 238 254 L 274 254 L 284 328 L 228 328 Z" fill="url(#accent)"/>
+</svg>

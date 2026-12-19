@@ -249,10 +249,23 @@ pub fn apply(ctx: &egui::Context) {
     ctx.global_style_mut(|style| style.interaction.selectable_labels = false);
 }
 
+/// Picks black or white text for maximum contrast against `accent`.
+fn on_accent(accent: Color32) -> Color32 {
+    let luma = 0.2126 * (accent.r() as f32)
+        + 0.7152 * (accent.g() as f32)
+        + 0.0722 * (accent.b() as f32);
+    if luma >= 140.0 {
+        Color32::from_rgb(0x11, 0x13, 0x17)
+    } else {
+        Color32::from_rgb(0xf4, 0xf6, 0xfa)
+    }
+}
+
 /// The big button (Join Server), in the accent.
 pub fn primary(label: &str) -> egui::Button<'static> {
     let c = colors();
-    egui::Button::new(RichText::new(label.to_string()).strong().color(c.card)).fill(c.accent)
+    egui::Button::new(RichText::new(label.to_string()).strong().color(on_accent(c.accent)))
+        .fill(c.accent)
 }
 
 /// A small label, as "GROUP:".

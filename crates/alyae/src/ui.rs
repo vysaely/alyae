@@ -1080,6 +1080,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        look::maybe_reload(&ctx);
         self.poll();
         self.advance_queue();
         if let Some(e) = &self.fatal {

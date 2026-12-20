@@ -2,48 +2,92 @@
 //! `infynitae-edge-apps --print-theme`), Windows' light/dark mode and accent colour on Windows,
 //! another Linux desktop's through the desktop portal, else egui's dark look.
 
-use eframe::egui::{self, Color32, FontId, RichText, Stroke};
-use std::sync::OnceLock;
+use eframe::egui::{self, Color32, CornerRadius, FontId, RichText, Stroke};
+use std::path::PathBuf;
+use std::sync::RwLock;
+use std::time::{Duration, Instant, SystemTime};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Colors {
     pub card: Color32,
     pub edge: Color32,
     pub text: Color32,
     pub muted: Color32,
     pub accent: Color32,
+    pub corners: f32,
 }
 
-static COLORS: OnceLock<Colors> = OnceLock::new();
+struct ThemeCache {
+    colors: Option<Colors>,
+    look_mtime: Option<SystemTime>,
+    last_check: Option<Instant>,
+}
+
+static CACHE: RwLock<ThemeCache> = RwLock::new(ThemeCache {
+    colors: None,
+    look_mtime: None,
+    last_check: None,
+});
 
 pub fn hex(s: &str) -> Option<Color32> {
-    let s = s.trim().trim_matches('"').strip_prefix('#')?;
+    let s = s.trim().trim_matches('"').trim_matches('\'').strip_prefix('#')?;
     let v = u32::from_str_radix(s.get(..6)?, 16).ok()?;
     Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
 }
 
-fn infynitae() -> Option<Colors> {
+fn look_path() -> Option<PathBuf> {
     if cfg!(windows) {
         return None;
     }
-    let out = std::process::Command::new("infynitae-edge-apps")
-        .arg("--print-theme")
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let get = |k: &str| {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    Some(base.join("infynitae").join("look"))
+}
+
+fn look_mtime() -> Option<SystemTime> {
+    std::fs::metadata(look_path()?).ok()?.modified().ok()
+}
+
+fn parse_look_text(text: &str) -> Option<Colors> {
+    let raw = |k: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix(&format!("LOOK_{k}=")))
-            .and_then(hex)
+            .map(|v| v.trim().trim_matches('"').trim_matches('\''))
     };
+    let get = |k: &str| raw(k).and_then(hex);
     let (card, text_c, accent) = (get("CARD")?, get("TEXT")?, get("ACCENT")?);
+    let corners = raw("CORNERS")
+        .and_then(|v| v.parse::<f32>().ok())
+        .map(|c| c.clamp(0.0, 24.0))
+        .unwrap_or(6.0);
     Some(Colors {
         card,
         edge: get("EDGE").unwrap_or(card.lerp_to_gamma(text_c, 0.2)),
         text: text_c,
         muted: get("MUTED").unwrap_or(card.lerp_to_gamma(text_c, 0.6)),
         accent,
+        corners,
     })
+}
+
+fn infynitae() -> Option<Colors> {
+    if cfg!(windows) {
+        return None;
+    }
+    if let Some(path) = look_path() {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Some(c) = parse_look_text(&text) {
+                return Some(c);
+            }
+        }
+    }
+    let out = std::process::Command::new("infynitae-edge-apps")
+        .arg("--print-theme")
+        .output()
+        .ok()?;
+    parse_look_text(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// A DWORD under HKEY_CURRENT_USER.
@@ -77,6 +121,7 @@ fn plain(v: &egui::Visuals, accent: Color32) -> Colors {
         text: v.text_color(),
         muted: v.weak_text_color(),
         accent,
+        corners: 6.0,
     }
 }
 
@@ -178,17 +223,61 @@ fn portal() -> Option<Colors> {
     None
 }
 
+fn load_colors() -> Colors {
+    infynitae()
+        .or_else(windows)
+        .or_else(portal)
+        .unwrap_or_else(|| {
+            let v = egui::Visuals::dark();
+            plain(&v, v.selection.bg_fill)
+        })
+}
+
 /// The desktop's colours, or egui's own dark look's where the desktop gives none.
 pub fn colors() -> Colors {
-    *COLORS.get_or_init(|| {
-        infynitae()
-            .or_else(windows)
-            .or_else(portal)
-            .unwrap_or_else(|| {
-                let v = egui::Visuals::dark();
-                plain(&v, v.selection.bg_fill)
-            })
-    })
+    if let Ok(guard) = CACHE.read() {
+        if let Some(c) = guard.colors {
+            return c;
+        }
+    }
+    let c = load_colors();
+    let mtime = look_mtime();
+    if let Ok(mut guard) = CACHE.write() {
+        guard.colors = Some(c);
+        guard.look_mtime = mtime;
+        guard.last_check = Some(Instant::now());
+    }
+    c
+}
+
+/// Re-applies the desktop theme if `~/.cache/infynitae/look` changed (checked at most every 2 s).
+pub fn maybe_reload(ctx: &egui::Context) {
+    let should_check = CACHE
+        .read()
+        .ok()
+        .map(|g| g.last_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)))
+        .unwrap_or(false);
+    if !should_check {
+        return;
+    }
+    let mtime = look_mtime();
+    let changed = if let Ok(mut guard) = CACHE.write() {
+        guard.last_check = Some(Instant::now());
+        if guard.look_mtime != mtime {
+            guard.look_mtime = mtime;
+            let next = load_colors();
+            let diff = guard.colors != Some(next);
+            guard.colors = Some(next);
+            diff
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if changed {
+        apply(ctx);
+    }
 }
 
 /// The one grid everything sits on: every button, box and menu is `H` tall, `GAP` apart, and the
@@ -242,6 +331,15 @@ pub fn apply(ctx: &egui::Context) {
         w.bg_fill = lift(k);
         w.weak_bg_fill = lift(k);
     }
+    let cr = CornerRadius::same(c.corners.round().clamp(0.0, 24.0) as u8);
+    let sm = CornerRadius::same((c.corners * 0.6).round().clamp(0.0, 16.0) as u8);
+    v.window_corner_radius = cr;
+    v.menu_corner_radius = sm;
+    v.widgets.noninteractive.corner_radius = sm;
+    v.widgets.inactive.corner_radius = sm;
+    v.widgets.hovered.corner_radius = sm;
+    v.widgets.active.corner_radius = sm;
+    v.widgets.open.corner_radius = sm;
     v.widgets.active.bg_fill = c.accent.gamma_multiply(0.45);
     v.widgets.active.weak_bg_fill = c.accent.gamma_multiply(0.45);
     ctx.set_visuals(v);
@@ -296,5 +394,14 @@ mod tests {
         assert_eq!(c.accent, egui::Visuals::dark().selection.bg_fill);
         assert_eq!(c.card, egui::Visuals::dark().panel_fill);
         assert_eq!(portal_from(&words("0"), None).0, None);
+    }
+
+    #[test]
+    fn parse_look_text_reads_oled_single_quotes_and_corners() {
+        let sample = "LOOK_CARD='#000000'\nLOOK_TEXT=\"#eef2f8\"\nLOOK_ACCENT='#e28dc2'\nLOOK_CORNERS=\"10\"\n";
+        let c = parse_look_text(sample).unwrap();
+        assert_eq!(c.card, Color32::from_rgb(0, 0, 0));
+        assert_eq!(c.accent, Color32::from_rgb(0xe2, 0x8d, 0xc2));
+        assert_eq!(c.corners, 10.0);
     }
 }

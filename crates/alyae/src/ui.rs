@@ -62,6 +62,9 @@ pub struct App {
     /// extra wait before the next watch run after the game refused for too many requests:
     /// 1 minute, doubling to 10 while it keeps refusing, back to none once a run works
     watch_backoff: Duration,
+    /// whether the watch run in progress reported values / an error (cleared on WatchEnded)
+    watch_run_ok: bool,
+    watch_run_error: bool,
     /// an action waiting in its form: (action id, accounts)
     form: Option<(String, Vec<String>)>,
     /// an action for several accounts runs for one at a time: the ones still waiting
@@ -209,6 +212,8 @@ impl App {
             last_watch: None,
             watch_error: None,
             watch_backoff: Duration::ZERO,
+            watch_run_ok: false,
+            watch_run_error: false,
             form: None,
             queue: VecDeque::new(),
             queue_current: None,
@@ -606,11 +611,11 @@ impl App {
                     self.status.insert(account, (text, true));
                 }
                 Event::Watch(values) => {
-                    self.watch_error = None;
-                    self.watch_backoff = Duration::ZERO;
+                    self.watch_run_ok = true;
                     self.watch_values.extend(values);
                 }
                 Event::WatchError(e) => {
+                    self.watch_run_error = true;
                     if is_rate_limit(&e) {
                         self.watch_backoff = (self.watch_backoff * 2)
                             .clamp(Duration::from_secs(60), Duration::from_secs(600));
@@ -630,6 +635,12 @@ impl App {
                     if let Some(mut c) = self.watching.take() {
                         let _ = c.wait();
                     }
+                    if self.watch_run_ok && !self.watch_run_error {
+                        self.watch_error = None;
+                        self.watch_backoff = Duration::ZERO;
+                    }
+                    self.watch_run_ok = false;
+                    self.watch_run_error = false;
                 }
                 Event::Servers(answer) => {
                     if let Some(mut c) = self.servers_child.take() {
@@ -4422,16 +4433,24 @@ mod tests {
         let (mut h, dir) = window("roblox");
         let tx = h.state().tx.clone();
         for want in [60, 120, 240, 480, 600, 600] {
+            tx.send(Event::Watch(Values::default())).unwrap();
             tx.send(Event::WatchError(
                 "Roblox is rate limiting: try again in a minute".into(),
             ))
             .unwrap();
+            tx.send(Event::WatchEnded).unwrap();
             h.run();
             assert_eq!(h.state().watch_backoff, Duration::from_secs(want));
+            assert_eq!(
+                h.state().watch_error.as_deref(),
+                Some("Roblox is rate limiting: try again in a minute")
+            );
         }
         tx.send(Event::Watch(Values::default())).unwrap();
+        tx.send(Event::WatchEnded).unwrap();
         h.run();
         assert_eq!(h.state().watch_backoff, Duration::ZERO);
+        assert_eq!(h.state().watch_error, None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

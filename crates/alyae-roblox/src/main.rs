@@ -427,6 +427,7 @@ fn web_window(request: &Value) -> Option<String> {
     let mut child = std::process::Command::new(&exe)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap_or_else(|e| {
             fail(&format!(
@@ -437,6 +438,16 @@ fn web_window(request: &Value) -> Option<String> {
     if let Some(mut stdin) = child.stdin.take() {
         let _ = writeln!(stdin, "{request}");
     }
+    let stderr_lines = child.stderr.take().map(|err| {
+        std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                push_stderr_line(&mut lines, line);
+            }
+            lines
+        })
+    });
     // its steps are passed on as they happen; the cookie line ends it
     let mut cookie = None;
     let mut error = None;
@@ -457,13 +468,62 @@ fn web_window(request: &Value) -> Option<String> {
             }
         }
     }
-    let _ = child.wait();
-    if cookie.is_none()
-        && let Some(e) = error
-    {
-        fail(&e);
+    let exit = child.wait().ok();
+    let stderr = stderr_lines
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if cookie.is_none() {
+        if let Some(e) = error {
+            fail(&e);
+        }
+        if let Some(s) = exit
+            && !s.success()
+        {
+            fail(&web_window_failure(&stderr, &s.to_string()));
+        }
     }
     cookie
+}
+
+/// Keeps up to 32 recent stderr lines while preserving any shared-library or WebKitGTK error.
+fn push_stderr_line(lines: &mut Vec<String>, line: String) {
+    let important = |l: &str| {
+        l.contains("error while loading shared libraries")
+            || l.contains("libwebkit2gtk-4.1")
+            || l.contains("libjavascriptcoregtk-4.1")
+    };
+    if lines.len() >= 32 {
+        if let Some(pos) = lines.iter().position(|l| !important(l)) {
+            lines.remove(pos);
+        } else {
+            lines.remove(0);
+        }
+    }
+    lines.push(line);
+}
+
+/// Turns a non-zero exit of `alyae-roblox-login` and its stderr into a clear message.
+fn web_window_failure(stderr: &[String], status: &str) -> String {
+    if stderr
+        .iter()
+        .any(|l| l.contains("libwebkit2gtk-4.1") || l.contains("libjavascriptcoregtk-4.1"))
+    {
+        return "Roblox window needs WebKitGTK 4.1 \
+                (Arch: sudo pacman -S webkit2gtk-4.1; \
+                Debian/Ubuntu: sudo apt install libwebkit2gtk-4.1-0; \
+                Fedora: sudo dnf install webkit2gtk4.1)"
+            .into();
+    }
+    if let Some(line) = stderr
+        .iter()
+        .find(|l| l.contains("error while loading shared libraries"))
+    {
+        return format!("cannot open the Roblox window: {}", line.trim());
+    }
+    match stderr.iter().rev().find(|l| !l.trim().is_empty()) {
+        Some(line) => format!("the Roblox window failed ({status}): {}", line.trim()),
+        None => format!("the Roblox window failed ({status})"),
+    }
 }
 
 /// Checks the cookie and fills in the name and user ID.
@@ -504,10 +564,10 @@ fn presence(v: &Value) {
     let public = if ids.is_empty() {
         Vec::new()
     } else {
-        // Roblox may refuse anonymous lookups (403): then every account is asked as itself only,
-        // in its turn, as for hidden ones
+        // Roblox may refuse anonymous lookups (401/403): then every account is asked as itself
+        // only, in its turn, as for hidden ones
         api::presence(&ids, "").unwrap_or_else(|e| {
-            if !e.ends_with("Roblox answered 403") {
+            if !is_anonymous_presence_refusal(&e) {
                 errors.push(e);
             }
             Vec::new()
@@ -540,6 +600,11 @@ fn presence(v: &Value) {
                         own.insert(id.clone(), json!(t));
                     }
                 }
+                Err(e) if e.starts_with("the cookie has expired") => {
+                    // One account's expired cookie should not spam a nameless global Online error
+                    // while the rest work; drop its stale own status instead.
+                    own.remove(id);
+                }
                 Err(e) => errors.push(e),
             }
         }
@@ -560,6 +625,12 @@ fn presence(v: &Value) {
     if let Some(e) = errors.first() {
         fail(e);
     }
+}
+
+/// Whether Roblox refused an anonymous presence lookup (401 or 403), so accounts fall back to
+/// checking themselves with their own cookies without reporting a global error.
+fn is_anonymous_presence_refusal(err: &str) -> bool {
+    err.ends_with("Roblox answered 401") || err.ends_with("Roblox answered 403")
 }
 
 /// Whether the account at `index` gets its own check in this 15 s `turn` (0-3): each once a minute.
@@ -879,5 +950,54 @@ mod tests {
             assert_eq!(turns, 1, "account {i}");
         }
         assert_eq!((0..47).filter(|&i| own_check_due(i, 2)).count(), 12);
+    }
+
+    #[test]
+    fn anonymous_presence_refusal_matches_401_and_403_only() {
+        assert!(is_anonymous_presence_refusal(
+            "online status: Roblox answered 401"
+        ));
+        assert!(is_anonymous_presence_refusal(
+            "online status: Roblox answered 403"
+        ));
+        assert!(!is_anonymous_presence_refusal(
+            "online status: Roblox answered 500"
+        ));
+        assert!(!is_anonymous_presence_refusal(
+            "Roblox is rate limiting: try again in a minute"
+        ));
+    }
+
+    #[test]
+    fn web_window_failure_explains_missing_webkit_and_other_errors() {
+        let webkit = vec![
+            "alyae-roblox-login: error while loading shared libraries: libwebkit2gtk-4.1.so.0: cannot open shared object file".into(),
+        ];
+        let msg = web_window_failure(&webkit, "exit status: 127");
+        assert!(msg.contains("WebKitGTK 4.1"), "{msg}");
+        assert!(msg.contains("pacman -S webkit2gtk-4.1"), "{msg}");
+
+        let other_lib = vec![
+            "alyae-roblox-login: error while loading shared libraries: libfoo.so.1: cannot open shared object file".into(),
+        ];
+        assert!(
+            web_window_failure(&other_lib, "exit status: 127").contains("libfoo.so.1")
+        );
+
+        let crash = vec!["first line".into(), "fatal display error".into()];
+        let msg = web_window_failure(&crash, "exit status: 1");
+        assert!(msg.contains("exit status: 1"), "{msg}");
+        assert!(msg.contains("fatal display error"), "{msg}");
+
+        let mut buf = Vec::new();
+        push_stderr_line(
+            &mut buf,
+            "error while loading shared libraries: libwebkit2gtk-4.1.so.0".into(),
+        );
+        for i in 0..40 {
+            push_stderr_line(&mut buf, format!("noise line {i}"));
+        }
+        assert_eq!(buf.len(), 32);
+        assert!(web_window_failure(&buf, "exit status: 127").contains("WebKitGTK 4.1"));
     }
 }

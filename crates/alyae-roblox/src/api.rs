@@ -474,7 +474,11 @@ pub fn presence(user_ids: &[u64], cookie: &str) -> Result<Vec<(u64, String)>, St
             Some(&json!({ "userIds": chunk })),
         )?;
         if r.status() != 200 {
-            return Err(answer(r.status().as_u16(), "online status"));
+            let code = r.status().as_u16();
+            if cookie.is_empty() && code == 401 {
+                return Err(format!("online status: Roblox answered {code}"));
+            }
+            return Err(answer(code, "online status"));
         }
         let v: Value = r.body_mut().read_json().map_err(|e| e.to_string())?;
         for p in v["userPresences"].as_array().into_iter().flatten() {

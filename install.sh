@@ -16,11 +16,14 @@ cargo build --release
 mkdir -p "$BIN" "$SHARE/alyae/modules" "$SHARE/applications"
 install -m755 target/release/alyae target/release/alyae-roblox "$BIN/"
 # Roblox's Log in window uses the system web view
-if pkg-config --exists webkit2gtk-4.1; then
+if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists webkit2gtk-4.1; then
     cargo build --release -p alyae-roblox-login
     install -m755 target/release/alyae-roblox-login "$BIN/"
 else
-    echo "Roblox Log in needs webkit2gtk-4.1 (Arch: sudo pacman -S webkit2gtk-4.1); the rest works without it"
+    echo "Roblox Log in needs pkg-config and webkit2gtk-4.1; the rest works without it:"
+    echo "  Arch:          sudo pacman -S --needed pkgconf webkit2gtk-4.1"
+    echo "  Debian/Ubuntu: sudo apt install pkg-config libwebkit2gtk-4.1-dev"
+    echo "  Fedora:        sudo dnf install pkgconf-pkg-config webkit2gtk4.1-devel"
 fi
 for m in modules/*/; do
     name=$(basename "$m")
@@ -53,4 +56,9 @@ Icon=alyae
 Categories=Game;Utility;
 StartupWMClass=alyae
 DESK
+update-desktop-database "$SHARE/applications" 2>/dev/null || true
 echo "Alyae installed: $BIN/alyae"
+case ":$PATH:" in
+    *":$BIN:"*) ;;
+    *) echo "Note: $BIN is not in PATH (start Alyae from your app menu, or add $BIN to PATH)" ;;
+esac

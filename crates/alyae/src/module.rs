@@ -1091,18 +1091,19 @@ defaults = { main = "330", alt = "6" }
             );
             let mut more = labels(&|a| !a.on_deck() && a.in_more());
             more.sort_unstable();
-            assert_eq!(
-                more,
-                [
-                    "Change password",
-                    "Log out",
-                    "Reset files",
-                    "Sign out everywhere",
-                    "Unblock everyone",
-                    "Who can join"
-                ],
-                "{file}"
-            );
+            let mut expected = vec![
+                "Change password",
+                "Log out",
+                "Reset files",
+                "Sign out everywhere",
+                "Unblock everyone",
+                "Who can join",
+            ];
+            if file == "roblox-linux" {
+                expected.push("Update Roblox");
+                expected.sort_unstable();
+            }
+            assert_eq!(more, expected, "{file}");
         }
     }
 

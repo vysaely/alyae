@@ -760,6 +760,8 @@ fn main() {
         "graphics" => windows::graphics(&req),
         #[cfg(target_os = "linux")]
         "reset" => linux::reset(&req),
+        #[cfg(target_os = "linux")]
+        "update_roblox" => linux::update_roblox(),
         #[cfg(windows)]
         "reset" => windows::reset(&req),
         #[cfg(target_os = "linux")]

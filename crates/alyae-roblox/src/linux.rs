@@ -1024,16 +1024,11 @@ fn updater_path(m: &Mocktail) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// On a fresh install where Mocktail has never downloaded a Roblox payload yet, run
-/// `mocktail_updater` once before launching with `updates.automatic: false`.
-fn ensure_payload(m: &Mocktail, stop: &mut Stop) {
-    if has_payload(&m.data) {
-        return;
-    }
+/// Runs `mocktail_updater update --skip-canary` against the shared Mocktail data folder.
+fn run_mocktail_updater(m: &Mocktail, stop: &mut Stop) {
     let Some(updater) = updater_path(m) else {
         fail("Roblox is not downloaded yet: run `mocktail` once to download it, then try again");
     };
-    status("downloading Roblox");
     mkdir(&m.data);
     let mut cmd = Command::new(&updater);
     cmd.args(["update", "--skip-canary"])
@@ -1111,6 +1106,32 @@ fn ensure_payload(m: &Mocktail, stop: &mut Stop) {
             fail(&format!("could not download Roblox: {}", detail.trim()));
         }
     }
+}
+
+/// On a fresh install where Mocktail has never downloaded a Roblox payload yet, run
+/// `mocktail_updater` once before launching with `updates.automatic: false`.
+fn ensure_payload(m: &Mocktail, stop: &mut Stop) {
+    if has_payload(&m.data) {
+        return;
+    }
+    status("downloading Roblox");
+    run_mocktail_updater(m, stop);
+}
+
+/// Updates the shared Roblox client payload through Mocktail's updater (More -> Update Roblox).
+pub fn update_roblox() {
+    if !running_games(any_game).is_empty() {
+        fail("close every running Roblox first");
+    }
+    let Some(m) = find_mocktail() else {
+        fail(
+            "Mocktail is not installed (looked in ~/.local/lib/mocktail, /usr/lib/mocktail and PATH)",
+        );
+    };
+    let mut stop = Stop::listen();
+    status("updating Roblox");
+    run_mocktail_updater(&m, &mut stop);
+    status("Roblox is up to date");
 }
 
 pub fn play(req: &Request) {

@@ -309,3 +309,10 @@ menu = "more"
 label = "Reset files"
 local = true
 confirm = "Roblox's app storage, caches, downloaded assets and Mocktail's saved sign-in of these accounts are removed and made again on the next launch. Kept: Roblox settings, device ID, the saved cookie. Fixes missing animations or textures when the cache is at fault."
+
+[[action]]
+id = "update_roblox"
+menu = "more"
+label = "Update Roblox"
+local = true
+confirm = "Checks for and installs the newest supported Roblox client for Mocktail. Close any running Roblox first."

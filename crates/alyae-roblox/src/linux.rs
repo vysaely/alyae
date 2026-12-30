@@ -5,6 +5,7 @@ use crate::files::{clear, remove, rename_old};
 use crate::{Join, Request, Role, Stop, api, fail, join_from, say, settings_xml, status};
 use serde_json::json;
 use std::fs;
+use std::io::BufRead;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -1012,6 +1013,106 @@ impl LaunchTurn {
     }
 }
 
+fn has_payload(data: &Path) -> bool {
+    data.join("current.json").is_file() && data.join("payloads").is_dir()
+}
+
+fn updater_path(m: &Mocktail) -> Option<PathBuf> {
+    [m.lib.join("mocktail_updater")]
+        .into_iter()
+        .chain(m.bin.parent().map(|d| d.join("mocktail_updater")))
+        .find(|p| p.is_file())
+}
+
+/// On a fresh install where Mocktail has never downloaded a Roblox payload yet, run
+/// `mocktail_updater` once before launching with `updates.automatic: false`.
+fn ensure_payload(m: &Mocktail, stop: &mut Stop) {
+    if has_payload(&m.data) {
+        return;
+    }
+    let Some(updater) = updater_path(m) else {
+        fail("Roblox is not downloaded yet: run `mocktail` once to download it, then try again");
+    };
+    status("downloading Roblox");
+    mkdir(&m.data);
+    let mut cmd = Command::new(&updater);
+    cmd.args(["update", "--skip-canary"])
+        .env("MOCKTAIL_DATA_ROOT", &m.data)
+        .env("MOCKTAIL_GRAPHICS_BACKEND", "opengl")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let meta = m.data.join("metadata");
+    if meta.is_dir() {
+        for (k, f) in [
+            ("MOCKTAIL_COMPATIBILITY_MANIFEST", "roblox_compatibility.json"),
+            ("MOCKTAIL_BOOTSTRAP_SOURCES_PATH", "roblox_bootstrap_sources.json"),
+            ("MOCKTAIL_HOST_ABI_PROFILE_FILE", "roblox_host_abi_reference.json"),
+            ("MOCKTAIL_UPDATE_SIGNING_TRUST_PATH", "roblox_signing_certificates.json"),
+        ] {
+            cmd.env(k, meta.join(f));
+        }
+    }
+    let mut ld = vec![m.lib.to_string_lossy().into_owned()];
+    if let Ok(old) = std::env::var("LD_LIBRARY_PATH") {
+        ld.extend(old.split(':').filter(|s| !s.is_empty()).map(String::from));
+    }
+    cmd.env("LD_LIBRARY_PATH", ld.join(":"));
+
+    let mut child = cmd
+        .spawn()
+        .unwrap_or_else(|e| fail(&format!("cannot start mocktail_updater: {e}")));
+    let out_handle = child.stdout.take().map(|out| {
+        std::thread::spawn(move || {
+            let mut last = String::new();
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if !line.trim().is_empty() {
+                    last = line;
+                }
+            }
+            last
+        })
+    });
+    let err_handle = child.stderr.take().map(|err| {
+        std::thread::spawn(move || {
+            let mut last = String::new();
+            for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                if !line.trim().is_empty() {
+                    last = line;
+                }
+            }
+            last
+        })
+    });
+    loop {
+        if stop.asked() {
+            let _ = child.kill();
+            let _ = child.wait();
+            std::process::exit(0);
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(e) => fail(&format!("mocktail_updater failed: {e}")),
+        }
+    }
+    let err_last = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let out_last = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    if !has_payload(&m.data) {
+        let detail = if !err_last.is_empty() {
+            err_last
+        } else {
+            out_last
+        };
+        if detail.is_empty() {
+            fail("could not download Roblox (run `mocktail` once to see why)");
+        } else {
+            fail(&format!("could not download Roblox: {}", detail.trim()));
+        }
+    }
+}
+
 pub fn play(req: &Request) {
     let cookie = req.cookie();
     if cookie.is_empty() {
@@ -1069,6 +1170,7 @@ pub fn play(req: &Request) {
         let _ = fs::remove_file(program.with_file_name(old_program_name(req)));
     }
     status("starting");
+    ensure_payload(&m, &mut stop);
     let window = window_plan(req.window(), role);
     prepare_profile(
         &m,
@@ -1743,5 +1845,18 @@ mod tests {
         let t = fs::read_to_string(&f).unwrap();
         assert!(t.contains("<int name=\"FramerateCap\">30</int>") && !t.contains(">6<"));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn has_payload_requires_current_json_and_payloads_dir() {
+        let dir = std::env::temp_dir().join(format!("alyae-payload-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!has_payload(&dir));
+        fs::create_dir_all(dir.join("payloads")).unwrap();
+        assert!(!has_payload(&dir));
+        fs::write(dir.join("current.json"), "{}").unwrap();
+        assert!(has_payload(&dir));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

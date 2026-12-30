@@ -19,7 +19,9 @@ fn main() {
         println!("cargo:rerun-if-changed={}", p.display());
         sha.update(std::fs::read(p).expect("a patch"));
     }
-    let commit = std::fs::read_to_string(dir.join("UPSTREAM_COMMIT")).expect("UPSTREAM_COMMIT");
+    let commit_path = dir.join("UPSTREAM_COMMIT");
+    println!("cargo:rerun-if-changed={}", commit_path.display());
+    let commit = std::fs::read_to_string(&commit_path).expect("UPSTREAM_COMMIT");
     let hex: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
     println!(
         "cargo:rustc-env=ALYAE_MOCKTAIL_BUILD={} {}",

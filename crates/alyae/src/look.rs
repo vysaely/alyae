@@ -76,12 +76,11 @@ fn infynitae() -> Option<Colors> {
     if cfg!(windows) {
         return None;
     }
-    if let Some(path) = look_path() {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            if let Some(c) = parse_look_text(&text) {
-                return Some(c);
-            }
-        }
+    if let Some(path) = look_path()
+        && let Ok(text) = std::fs::read_to_string(path)
+        && let Some(c) = parse_look_text(&text)
+    {
+        return Some(c);
     }
     let out = std::process::Command::new("infynitae-edge-apps")
         .arg("--print-theme")
@@ -235,10 +234,10 @@ fn load_colors() -> Colors {
 
 /// The desktop's colours, or egui's own dark look's where the desktop gives none.
 pub fn colors() -> Colors {
-    if let Ok(guard) = CACHE.read() {
-        if let Some(c) = guard.colors {
-            return c;
-        }
+    if let Ok(guard) = CACHE.read()
+        && let Some(c) = guard.colors
+    {
+        return c;
     }
     let c = load_colors();
     let mtime = look_mtime();

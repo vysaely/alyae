@@ -53,7 +53,7 @@ index 0000000..fb07a65
 +
 +#endif  // MOCKTAIL_WINDOW_ANTI_AFK_H_
 diff --git a/src/window/window.cc b/src/window/window.cc
-index d02c571..bb42b12 100644
+index 601c78d..71bac5d 100644
 --- a/src/window/window.cc
 +++ b/src/window/window.cc
 @@ -34,6 +34,7 @@
@@ -64,10 +64,10 @@ index d02c571..bb42b12 100644
  #include "window/window_pointer_capture_owner.h"
  #include "window/window_resize_readiness_gate.h"
  #include "window/window_state_store.h"
-@@ -2286,11 +2287,45 @@ bool PumpEvents() {
+@@ -2292,11 +2293,45 @@ bool PumpEvents() {
+   };
  
    SDL_Event event;
-   SDL_PumpEvents();
 +  static AntiAfk anti_afk = [] {
 +    const char* value = GetEnvNonEmpty("MOCKTAIL_ANTI_AFK_SECONDS");
 +    char* end = nullptr;
@@ -111,7 +111,7 @@ index d02c571..bb42b12 100644
        fprintf(stderr, "  [window] SDL event type=%u\n", event.type);
      }
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 48bf245..1196329 100644
+index f3e4fdb..0c4e95a 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -663,6 +663,15 @@ target_link_libraries(window_text_input_owner_test PRIVATE
